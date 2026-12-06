@@ -13,3 +13,4 @@ export type Token = {
 };
 export declare function lex(source: string): Token[];
 export declare function extractPragmaVersion(tokens: Token[]): string | null;
+export declare function extractSpdxLicense(source: string): string | null;

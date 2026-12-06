@@ -1,6 +1,6 @@
 {
   "name": "@vx3/solc-compiler",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "VXC — VX3 Solidity compiler frontend (lexer, import resolver, artifact pipeline) with solc backend",
   "main": "dist/index.js",
   "module": "dist/esm/index.mjs",
@@ -35,6 +35,31 @@
       "types": "./dist/src/cli.d.ts",
       "require": "./dist/src/cli.js",
       "default": "./dist/src/cli.js"
+    },
+    "./cache": {
+      "types": "./dist/src/cache.d.ts",
+      "require": "./dist/src/cache.js",
+      "default": "./dist/src/cache.js"
+    },
+    "./solc-manager": {
+      "types": "./dist/src/solc-manager.d.ts",
+      "require": "./dist/src/solc-manager.js",
+      "default": "./dist/src/solc-manager.js"
+    },
+    "./typegen": {
+      "types": "./dist/src/typegen.d.ts",
+      "require": "./dist/src/typegen.js",
+      "default": "./dist/src/typegen.js"
+    },
+    "./watcher": {
+      "types": "./dist/src/watcher.d.ts",
+      "require": "./dist/src/watcher.js",
+      "default": "./dist/src/watcher.js"
+    },
+    "./config": {
+      "types": "./dist/src/config.d.ts",
+      "require": "./dist/src/config.js",
+      "default": "./dist/src/config.js"
     },
     "./package.json": "./package.json"
   },

@@ -6,11 +6,13 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.lex = lex;
 exports.extractPragmaVersion = extractPragmaVersion;
+exports.extractSpdxLicense = extractSpdxLicense;
 function lex(source) {
     const tokens = [];
     const len = source.length;
     let i = 0;
     let line = 1;
+    let braceDepth = 0;
     while (i < len) {
         const c = source[i];
         const next = i + 1 < len ? source[i + 1] : '';
@@ -92,6 +94,18 @@ function lex(source) {
             }
             continue;
         }
+        // Track top-level brace depth
+        if (c === '{') {
+            braceDepth++;
+            i++;
+            continue;
+        }
+        if (c === '}') {
+            if (braceDepth > 0)
+                braceDepth--;
+            i++;
+            continue;
+        }
         // Identifier or keyword candidate
         if (isIdentStart(c)) {
             const startLine = line;
@@ -100,7 +114,7 @@ function lex(source) {
                 ident += source[i];
                 i++;
             }
-            if (ident === 'pragma') {
+            if (ident === 'pragma' && braceDepth === 0) {
                 // Collect up to semicolon
                 let pragmaContent = '';
                 while (i < len && source[i] !== ';') {
@@ -126,7 +140,7 @@ function lex(source) {
                 });
                 continue;
             }
-            if (ident === 'import') {
+            if (ident === 'import' && braceDepth === 0) {
                 // Collect statement up to semicolon
                 let foundPath = null;
                 while (i < len && source[i] !== ';') {
@@ -211,7 +225,8 @@ function lex(source) {
                 }
                 continue;
             }
-            if (ident === 'contract' || ident === 'interface' || ident === 'library') {
+            if ((ident === 'contract' || ident === 'interface' || ident === 'library') &&
+                braceDepth === 0) {
                 // Skip whitespace and comments to find the contract/interface/library name
                 while (i < len) {
                     const ch = source[i];
@@ -296,4 +311,8 @@ function extractPragmaVersion(tokens) {
     if (!p || p.kind !== 'pragma')
         return null;
     return p.value.replace(/solidity/i, '').trim();
+}
+function extractSpdxLicense(source) {
+    const match = source.match(/SPDX-License-Identifier:\s*([^\s*]+)/i);
+    return match?.[1]?.trim() ?? null;
 }

@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 import * as path from 'path';
-import { VXCompiler } from './compiler';
+import { CompileOptions, formatSizeReport, VXCompiler } from './compiler';
+import { loadVxcConfig } from './config';
+import { watchCompile } from './watcher';
 
 export interface CliArgs {
   entry?: string;
+  entries: string[];
+  exclude: string[];
   out: string;
   optimize: boolean;
   runs: number;
@@ -13,13 +17,26 @@ export interface CliArgs {
   metadata: boolean;
   remappings: Record<string, string>;
   includePaths: string[];
+  solc?: string;
+  cache: boolean;
+  force: boolean;
+  types: boolean;
+  typesOut?: string;
+  gasEstimates: boolean;
+  storageLayout: boolean;
+  standardJson: boolean;
+  sizes: boolean;
+  sizeWarning: boolean;
+  watch: boolean;
+  json: boolean;
+  config?: string;
 }
 
 function requireOptionValue(argv: string[], index: number, flag: string): string {
   if (index + 1 >= argv.length) {
     throw new Error(`Missing value for ${flag}`);
   }
-  return argv[index + 1];
+  return argv[index + 1]!;
 }
 
 function addRemapping(remappings: Record<string, string>, raw: string, flag: string): void {
@@ -34,6 +51,8 @@ function addRemapping(remappings: Record<string, string>, raw: string, flag: str
 
 export function parseArgs(argv: string[]): CliArgs {
   const args: CliArgs = {
+    entries: [],
+    exclude: [],
     out: 'artifacts/vxc',
     optimize: false,
     runs: 200,
@@ -41,10 +60,20 @@ export function parseArgs(argv: string[]): CliArgs {
     metadata: false,
     remappings: {},
     includePaths: [],
+    cache: false,
+    force: false,
+    types: false,
+    gasEstimates: false,
+    storageLayout: false,
+    standardJson: false,
+    sizes: false,
+    sizeWarning: true,
+    watch: false,
+    json: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
+    const a = argv[i]!;
     if (a === '--out' || a === '-o') {
       args.out = requireOptionValue(argv, i, a);
       i++;
@@ -78,10 +107,46 @@ export function parseArgs(argv: string[]): CliArgs {
     } else if (a.startsWith('--remap=')) {
       const raw = a.slice('--remap='.length);
       addRemapping(args.remappings, raw, '--remap');
+    } else if (a === '--exclude') {
+      args.exclude.push(requireOptionValue(argv, i, a));
+      i++;
+    } else if (a === '--solc') {
+      args.solc = requireOptionValue(argv, i, a);
+      i++;
+    } else if (a === '--cache') {
+      args.cache = true;
+    } else if (a === '--no-cache') {
+      args.cache = false;
+    } else if (a === '--force') {
+      args.force = true;
+    } else if (a === '--types') {
+      args.types = true;
+    } else if (a === '--types-out') {
+      args.types = true;
+      args.typesOut = requireOptionValue(argv, i, a);
+      i++;
+    } else if (a === '--gas-estimates') {
+      args.gasEstimates = true;
+    } else if (a === '--storage-layout') {
+      args.storageLayout = true;
+    } else if (a === '--standard-json') {
+      args.standardJson = true;
+    } else if (a === '--sizes') {
+      args.sizes = true;
+    } else if (a === '--no-size-warning') {
+      args.sizeWarning = false;
+    } else if (a === '--watch' || a === '-w') {
+      args.watch = true;
+    } else if (a === '--json') {
+      args.json = true;
+    } else if (a === '--config') {
+      args.config = requireOptionValue(argv, i, a);
+      i++;
     } else if (a.startsWith('-')) {
       throw new Error(`Unknown option: ${a}`);
-    } else if (!args.entry) {
-      args.entry = a;
+    } else {
+      if (!args.entry) args.entry = a;
+      args.entries.push(a);
     }
   }
 
@@ -92,20 +157,76 @@ export function printHelp(): void {
   console.log(`vxc — VX3 custom Solidity compiler
 
 Usage:
-  vxc <entry.sol> [options]
+  vxc <entry.sol|dir|glob...> [options]
 
 Options:
-  -o, --out <dir>      Output directory for artifacts (default: artifacts/vxc)
-      --optimize       Enable the optimizer (default: off)
-      --runs <n>       Optimizer runs (default: 200)
-      --evm <version>  Target EVM version (e.g. cancun)
-      --base <dir>     Base path for import resolution (default: cwd)
-      --via-ir         Compile via Yul IR pipeline (default: off)
-      --metadata       Emit Solidity metadata in artifacts (default: off)
-  -I, --include <dir>  Add an import search path (repeatable)
-      --remap k=v      Add an import remapping (repeatable)
-  -h, --help           Show help
+  -o, --out <dir>        Output directory for artifacts (default: artifacts/vxc)
+      --optimize         Enable the optimizer (default: off)
+      --runs <n>         Optimizer runs (default: 200)
+      --evm <version>    Target EVM version (e.g. cancun)
+      --base <dir>       Base path for import resolution (default: cwd)
+      --via-ir           Compile via Yul IR pipeline (default: off)
+      --metadata         Emit Solidity metadata in artifacts (default: off)
+  -I, --include <dir>    Add an import search path (repeatable)
+      --remap k=v        Add an import remapping (repeatable)
+      --exclude <glob>   Exclude files matching glob (repeatable)
+      --solc <ver|auto>  Solc version or "auto" to match pragma
+      --cache            Enable incremental build cache
+      --force            Ignore build cache and force recompile
+      --types            Generate TypeScript ABI & type definitions
+      --types-out <dir>  Output directory for generated TypeScript types
+      --gas-estimates    Include EVM gas estimates in artifacts
+      --storage-layout   Include contract storage layout in artifacts
+      --standard-json    Emit standard-input.json for block explorer verification
+      --sizes            Print contract bytecode size report (EIP-170)
+      --no-size-warning  Suppress EIP-170 24KB size warnings
+  -w, --watch            Watch .sol files and recompile on change
+      --json             Print full compilation result as JSON
+      --config <path>    Path to vx.config.js / vx.config.json / vxc.config.json
+  -h, --help             Show help
 `);
+}
+
+function buildCompileOptions(args: CliArgs): CompileOptions {
+  const basePath = args.base ? path.resolve(args.base) : process.cwd();
+  const cfg = loadVxcConfig(basePath, args.config);
+
+  const entries =
+    args.entries.length > 0
+      ? args.entries
+      : cfg?.entries && cfg.entries.length > 0
+        ? cfg.entries
+        : cfg?.entry
+          ? [cfg.entry]
+          : [];
+
+  return {
+    entry: entries[0],
+    entries,
+    exclude: args.exclude.length > 0 ? args.exclude : cfg?.exclude,
+    basePath,
+    outDir: args.out !== 'artifacts/vxc' ? args.out : (cfg?.outDir ?? args.out),
+    optimizer: args.optimize
+      ? { enabled: true, runs: args.runs }
+      : (cfg?.optimizer ?? { enabled: false, runs: args.runs }),
+    evmVersion: args.evm ?? cfg?.evmVersion,
+    viaIR: args.viaIR || cfg?.viaIR,
+    remappings: { ...(cfg?.remappings ?? {}), ...args.remappings },
+    autoRemappings: cfg?.autoRemappings,
+    includePaths: [...(cfg?.includePaths ?? []), ...args.includePaths],
+    metadata: args.metadata || cfg?.metadata,
+    solcVersion: args.solc ?? cfg?.solcVersion,
+    solcCacheDir: cfg?.solcCacheDir,
+    autoDownloadSolc: cfg?.autoDownloadSolc,
+    cache: args.cache || cfg?.cache,
+    cacheDir: cfg?.cacheDir,
+    force: args.force,
+    gasEstimates: args.gasEstimates || cfg?.gasEstimates,
+    storageLayout: args.storageLayout || cfg?.storageLayout,
+    emitStandardJson: args.standardJson || cfg?.emitStandardJson,
+    emitTypes: args.typesOut ?? (args.types ? true : cfg?.emitTypes),
+    sizeWarning: args.sizeWarning && cfg?.sizeWarning !== false,
+  };
 }
 
 export function runCli(argv: string[] = process.argv.slice(2)): number {
@@ -123,24 +244,20 @@ export function runCli(argv: string[] = process.argv.slice(2)): number {
     return 1;
   }
 
-  if (!args.entry) {
+  const compileOpts = buildCompileOptions(args);
+  if (!compileOpts.entries || compileOpts.entries.length === 0) {
     console.error('vxc: missing entry file');
     return 1;
   }
 
   const compiler = new VXCompiler();
   try {
-    const result = compiler.compile({
-      entry: args.entry,
-      basePath: args.base ? path.resolve(args.base) : process.cwd(),
-      outDir: args.out,
-      optimizer: { enabled: args.optimize, runs: args.runs },
-      evmVersion: args.evm,
-      viaIR: args.viaIR,
-      remappings: args.remappings,
-      includePaths: args.includePaths,
-      metadata: args.metadata,
-    });
+    const result = compiler.compile(compileOpts);
+
+    if (args.json) {
+      console.log(JSON.stringify(result, null, 2));
+      return result.errors.some((e) => e.severity === 'error') ? 1 : 0;
+    }
 
     let hasError = false;
     for (const e of result.errors) {
@@ -156,8 +273,105 @@ export function runCli(argv: string[] = process.argv.slice(2)): number {
       return 1;
     }
 
+    if (args.sizes) {
+      console.log(formatSizeReport(result.artifacts));
+    }
+
+    const cacheLabel = result.cached ? ' (cached)' : '';
     console.log(
-      `vxc: compiled ${result.artifacts.length} contract(s) from ${result.sources.length} source(s) → ${args.out}`
+      `vxc: compiled ${result.artifacts.length} contract(s) from ${result.sources.length} source(s) → ${compileOpts.outDir}${cacheLabel}`
+    );
+    return 0;
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[error] ${msg}`);
+    return 1;
+  }
+}
+
+export async function runCliAsync(argv: string[] = process.argv.slice(2)): Promise<number> {
+  if (argv.length === 0 || argv.includes('--help') || argv.includes('-h')) {
+    printHelp();
+    return 0;
+  }
+
+  let args: CliArgs;
+  try {
+    args = parseArgs(argv);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[error] ${msg}`);
+    return 1;
+  }
+
+  const compileOpts = buildCompileOptions(args);
+  if (!compileOpts.entries || compileOpts.entries.length === 0) {
+    console.error('vxc: missing entry file');
+    return 1;
+  }
+
+  const compiler = new VXCompiler();
+
+  if (args.watch) {
+    const watcher = watchCompile(compiler, {
+      ...compileOpts,
+      onCompile: (result, changedFile) => {
+        if (changedFile) {
+          console.log(`\nvxc: change detected in ${changedFile}`);
+        }
+        for (const e of result.errors) {
+          const stream = e.severity === 'error' ? console.error : console.warn;
+          stream(`[${e.severity}] ${e.message}`);
+        }
+        if (!result.errors.some((e) => e.severity === 'error')) {
+          if (args.sizes) console.log(formatSizeReport(result.artifacts));
+          console.log(
+            `vxc: compiled ${result.artifacts.length} contract(s) → ${compileOpts.outDir}${result.cached ? ' (cached)' : ''}`
+          );
+        }
+      },
+      onError: (err) => {
+        console.error(`[error] ${err instanceof Error ? err.message : String(err)}`);
+      },
+    });
+    const stop = () => {
+      watcher.close();
+      process.exit(0);
+    };
+    process.on('SIGINT', stop);
+    process.on('SIGTERM', stop);
+    return 0;
+  }
+
+  try {
+    const result = await compiler.compileAsync(compileOpts);
+
+    if (args.json) {
+      console.log(JSON.stringify(result, null, 2));
+      return result.errors.some((e) => e.severity === 'error') ? 1 : 0;
+    }
+
+    let hasError = false;
+    for (const e of result.errors) {
+      if (e.severity === 'error') {
+        hasError = true;
+        console.error(`[error] ${e.message}`);
+      } else {
+        console.warn(`[${e.severity}] ${e.message}`);
+      }
+    }
+
+    if (hasError) {
+      return 1;
+    }
+
+    if (args.sizes) {
+      console.log(formatSizeReport(result.artifacts));
+    }
+
+    const cacheLabel = result.cached ? ' (cached)' : '';
+    console.log(
+      `vxc: compiled ${result.artifacts.length} contract(s) from ${result.sources.length} source(s) → ${compileOpts.outDir}${cacheLabel}`
     );
     return 0;
   } catch (err: unknown) {
@@ -168,8 +382,9 @@ export function runCli(argv: string[] = process.argv.slice(2)): number {
 }
 
 if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {
-  const code = runCli();
-  if (code !== 0) {
-    process.exit(code);
-  }
+  void runCliAsync().then((code) => {
+    if (code !== 0) {
+      process.exit(code);
+    }
+  });
 }
