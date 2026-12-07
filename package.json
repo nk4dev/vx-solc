@@ -71,7 +71,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json && node scripts/build-esm.mjs",
     "typecheck": "tsc -p tsconfig.build.json --noEmit",
-    "test": "bun test"
+    "test": "bun test",
+    "prepublishOnly": "npm run typecheck && npm run build"
   },
   "keywords": [
     "solidity",
